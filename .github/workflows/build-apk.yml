@@ -1,9 +1,13 @@
-name: Сборка APK
+name: Сборка APK (Вместе)
 
 on:
   workflow_dispatch:
   push:
-    paths: ['*.zip']
+    paths:
+      - '*.zip'
+      - 'www/**'
+      - 'overlay/**'
+      - 'package.json'
 
 jobs:
   build:
@@ -15,7 +19,7 @@ jobs:
       - name: Распаковать проект
         run: |
           if ls *.zip >/dev/null 2>&1; then
-            mkdir app
+            mkdir -p app
             unzip -q -o "$(ls -t *.zip | head -1)" -d app
             ROOT=$(dirname "$(find app -maxdepth 3 -name package.json -not -path '*/node_modules/*' | head -1)")
           else
@@ -36,12 +40,27 @@ jobs:
         working-directory: ${{ env.ROOT }}
         run: npm install
 
-      - name: Создать Android-проект
+      - name: Создать и настроить Android-проект
         working-directory: ${{ env.ROOT }}
         run: |
           npx cap add android
           cp overlay/*.java android/app/src/main/java/app/vmeste/watch/
-          grep -q VIBRATE android/app/src/main/AndroidManifest.xml || sed -i 's#<application#<uses-permission android:name="android.permission.VIBRATE" />\n    <application#' android/app/src/main/AndroidManifest.xml
+
+          # Добавляем androidx.webkit для снятия X-Requested-With при входе в Google
+          GRADLE="android/app/build.gradle"
+          if ! grep -q "androidx.webkit:webkit" "$GRADLE"; then
+            sed -i '/^dependencies {/a \    implementation "androidx.webkit:webkit:1.12.1"' "$GRADLE"
+          fi
+
+          # Права и аппаратное ускорение в AndroidManifest.xml
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          grep -q "android.permission.VIBRATE" "$MANIFEST" || \
+            sed -i 's#<application#<uses-permission android:name="android.permission.VIBRATE" />\n    <application#' "$MANIFEST"
+          grep -q "android.permission.ACCESS_NETWORK_STATE" "$MANIFEST" || \
+            sed -i 's#<application#<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application#' "$MANIFEST"
+          grep -q "usesCleartextTraffic" "$MANIFEST" || \
+            sed -i 's#<application#<application android:usesCleartextTraffic="true" android:hardwareAccelerated="true"#' "$MANIFEST"
+
           npx cap sync android
 
       - name: Принять лицензии Android SDK
@@ -52,7 +71,7 @@ jobs:
         run: |
           D=app/src/main/java/app/vmeste/watch
           ./gradlew assembleDebug --no-daemon && exit 0
-          for P in Web Net Hx; do
+          for P in Auth Web Net Hx; do
             echo "::warning::Сборка не прошла, пробую без $P"
             rm -f "$D/$P.java"
             sed -i "/registerPlugin($P.class);/d" "$D/MainActivity.java"
