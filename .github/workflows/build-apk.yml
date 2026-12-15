@@ -1,12 +1,14 @@
-: Сборка APK (Вместе)
+name: Сборка APK (Вместе)
 
 on:
   workflow_dispatch:
   push:
     paths:
       - '*.zip'
+      - 'firebase-config.js'
       - 'www/**'
       - 'overlay/**'
+      - 'keystore/**'
       - 'package.json'
 
 jobs:
@@ -26,6 +28,11 @@ jobs:
             ROOT=.
           fi
           echo "ROOT=$ROOT" >> "$GITHUB_ENV"
+          # Настройки облака можно положить в корень репозитория рядом с zip — они важнее тех, что внутри архива
+          if [ -f firebase-config.js ]; then
+            cp firebase-config.js "$ROOT/www/firebase-config.js"
+            echo "Использую firebase-config.js из корня репозитория"
+          fi
 
       - uses: actions/setup-node@v4
         with:
@@ -40,19 +47,36 @@ jobs:
         working-directory: ${{ env.ROOT }}
         run: npm install
 
+      - name: Постоянный ключ подписи (чтобы Google-вход и обновления работали)
+        run: |
+          mkdir -p ~/.android
+          if [ -f "$ROOT/keystore/debug.keystore" ]; then
+            cp "$ROOT/keystore/debug.keystore" ~/.android/debug.keystore
+          fi
+          {
+            echo "### Отпечаток ключа подписи (SHA-1) для Firebase"
+            echo '```'
+            keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -E "SHA1|SHA256" || echo "ключ ещё не создан"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Создать и настроить Android-проект
         working-directory: ${{ env.ROOT }}
         run: |
           npx cap add android
           cp overlay/*.java android/app/src/main/java/app/vmeste/watch/
 
-          # Добавляем androidx.webkit для снятия X-Requested-With при входе в Google
           GRADLE="android/app/build.gradle"
-          if ! grep -q "androidx.webkit:webkit" "$GRADLE"; then
-            sed -i '/^dependencies {/a \    implementation "androidx.webkit:webkit:1.12.1"' "$GRADLE"
-          fi
+          add_dep() {
+            grep -q "$1" "$GRADLE" || sed -i "/^dependencies {/a \    implementation \"$1\"" "$GRADLE"
+          }
+          # снятие X-Requested-With для входа в YouTube/Google в мини-браузере
+          add_dep "androidx.webkit:webkit:1.12.1"
+          # вход через Google (Credential Manager)
+          add_dep "androidx.credentials:credentials:1.3.0"
+          add_dep "androidx.credentials:credentials-play-services-auth:1.3.0"
+          add_dep "com.google.android.libraries.identity.googleid:googleid:1.1.1"
 
-          # Права и аппаратное ускорение в AndroidManifest.xml
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           grep -q "android.permission.VIBRATE" "$MANIFEST" || \
             sed -i 's#<application#<uses-permission android:name="android.permission.VIBRATE" />\n    <application#' "$MANIFEST"
