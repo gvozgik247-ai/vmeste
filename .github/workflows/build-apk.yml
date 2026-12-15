@@ -1,4 +1,4 @@
-name: Сборка APK (Вместе)
+: Сборка APK (Вместе)
 
 on:
   workflow_dispatch:
